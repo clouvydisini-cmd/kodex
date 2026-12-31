@@ -1,0 +1,384 @@
+package com.kodex.agent.agent
+
+import com.kodex.agent.data.AppSettings
+import com.kodex.agent.data.DEFAULT_SYSTEM_PROMPT
+import com.kodex.agent.data.KodexJson
+import com.kodex.agent.data.PluginConfig
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+
+class ToolRegistry {
+
+    fun specs(settings: AppSettings): List<ToolSpec> {
+        val tools = mutableListOf(
+            ToolSpec(
+                name = "list_files",
+                description = "List semua file di workspace (folder kerja privat aplikasi).",
+                parameters = schema {
+                    optional("path", "string", "Subfolder opsional, misalnya 'src'.")
+                }
+            ),
+            ToolSpec(
+                name = "read_file",
+                description = "Baca isi file teks dari workspace.",
+                parameters = schema(required = listOf("path")) {
+                    required("path", "string", "Path relatif file, misalnya 'index.html'.")
+                }
+            ),
+            ToolSpec(
+                name = "write_file",
+                description = "Buat atau timpa file di workspace dengan isi lengkap.",
+                parameters = schema(required = listOf("path", "content")) {
+                    required("path", "string", "Path relatif file.")
+                    required("content", "string", "Isi file secara lengkap.")
+                }
+            ),
+            ToolSpec(
+                name = "delete_file",
+                description = "Hapus file atau folder di dalam workspace.",
+                parameters = schema(required = listOf("path")) {
+                    required("path", "string", "Path yang akan dihapus.")
+                }
+            ),
+            ToolSpec(
+                name = "search_files",
+                description = "Cari teks di semua file workspace.",
+                parameters = schema(required = listOf("query")) {
+                    required("query", "string", "Teks yang dicari.")
+                    optional("path", "string", "Batasi pencarian ke subfolder tertentu.")
+                }
+            ),
+            ToolSpec(
+                name = "shell_exec",
+                description = "Jalankan perintah shell di workspace. Shell berjalan sebagai user aplikasi (bukan root) dan hanya punya akses ke sandbox aplikasi serta izin Android biasa.",
+                parameters = schema(required = listOf("command")) {
+                    required("command", "string", "Perintah untuk /system/bin/sh -c.")
+                    optional("timeout_seconds", "integer", "Batas waktu 1-120 detik. Default 30.")
+                }
+            ),
+            ToolSpec(
+                name = "http_request",
+                description = "Lakukan request HTTP ke API publik atau internal (GET/POST/PUT/PATCH/DELETE).",
+                parameters = schema(required = listOf("method", "url")) {
+                    required("method", "string", "HTTP method.")
+                    required("url", "string", "URL lengkap, harus diawali http:// atau https://.")
+                    optional("headers", "object", "Header tambahan sebagai objek JSON.")
+                    optional("body", "string", "Body request (biasanya JSON).")
+                }
+            ),
+            ToolSpec(
+                name = "github_create_repo",
+                description = "Buat repository GitHub baru untuk akun yang terhubung.",
+                parameters = schema(required = listOf("name")) {
+                    required("name", "string", "Nama repository.")
+                    optional("description", "string", "Deskripsi repository.")
+                    optional("private", "boolean", "True untuk repository privat.")
+                    optional("auto_init", "boolean", "Inisialisasi dengan README. Default true.")
+                }
+            ),
+            ToolSpec(
+                name = "github_whoami",
+                description = "Ambil informasi akun GitHub yang terhubung.",
+                parameters = schema {}
+            ),
+            ToolSpec(
+                name = "github_list_repos",
+                description = "List repository milik akun GitHub yang terhubung.",
+                parameters = schema {
+                    optional("per_page", "integer", "Jumlah repo, 1-100. Default 20.")
+                }
+            ),
+            ToolSpec(
+                name = "github_read_file",
+                description = "Baca file dari repository GitHub. Jika path adalah folder, akan mengembalikan daftar isinya.",
+                parameters = schema(required = listOf("repo", "path")) {
+                    required("repo", "string", "Nama repo, boleh 'owner/repo' atau 'repo' saja.")
+                    required("path", "string", "Path file di repository.")
+                    optional("ref", "string", "Branch, tag, atau commit SHA. Default branch utama.")
+                }
+            ),
+            ToolSpec(
+                name = "github_write_file",
+                description = "Buat atau update satu file di repository GitHub lewat satu commit.",
+                parameters = schema(required = listOf("repo", "path", "content", "message")) {
+                    required("repo", "string", "Nama repo, boleh 'owner/repo' atau 'repo' saja.")
+                    required("path", "string", "Path file di repository.")
+                    required("content", "string", "Isi lengkap file.")
+                    required("message", "string", "Pesan commit.")
+                    optional("branch", "string", "Branch tujuan. Default branch utama repo.")
+                    optional("sha", "string", "SHA blob lama; opsional, dideteksi otomatis.")
+                }
+            ),
+            ToolSpec(
+                name = "github_list_issues",
+                description = "List issue terbaru dari sebuah repository GitHub.",
+                parameters = schema(required = listOf("repo")) {
+                    required("repo", "string", "Nama repo, boleh 'owner/repo' atau 'repo' saja.")
+                    optional("state", "string", "open, closed, atau all. Default open.", enumValues = listOf("open", "closed", "all"))
+                }
+            ),
+            ToolSpec(
+                name = "github_create_issue",
+                description = "Buat issue baru di repository GitHub.",
+                parameters = schema(required = listOf("repo", "title")) {
+                    required("repo", "string", "Nama repo, boleh 'owner/repo' atau 'repo' saja.")
+                    required("title", "string", "Judul issue.")
+                    optional("body", "string", "Isi issue dalam Markdown.")
+                }
+            ),
+            ToolSpec(
+                name = "github_api",
+                description = "Panggil GitHub REST API secara generik. Path relatif terhadap https://api.github.com.",
+                parameters = schema(required = listOf("method", "path")) {
+                    required("method", "string", "HTTP method.")
+                    required("path", "string", "Contoh: /repos/owner/repo/actions/runs")
+                    optional("body", "object", "Body JSON opsional.")
+                }
+            ),
+            ToolSpec(
+                name = "vercel_list_projects",
+                description = "List project di akun Vercel yang terhubung.",
+                parameters = schema {}
+            ),
+            ToolSpec(
+                name = "vercel_list_deployments",
+                description = "List deployment terbaru di Vercel.",
+                parameters = schema {
+                    optional("project_id", "string", "Filter berdasarkan ID project.")
+                    optional("limit", "integer", "Jumlah deployment, 1-50. Default 10.")
+                }
+            ),
+            ToolSpec(
+                name = "vercel_api",
+                description = "Panggil Vercel REST API secara generik. Path relatif terhadap https://api.vercel.com.",
+                parameters = schema(required = listOf("method", "path")) {
+                    required("method", "string", "HTTP method.")
+                    required("path", "string", "Contoh: /v9/projects")
+                    optional("body", "object", "Body JSON opsional.")
+                }
+            ),
+            ToolSpec(
+                name = "supabase_list_projects",
+                description = "List project Supabase yang terhubung.",
+                parameters = schema {}
+            ),
+            ToolSpec(
+                name = "supabase_run_sql",
+                description = "Jalankan SQL di database project Supabase melalui Management API.",
+                parameters = schema(required = listOf("project_ref", "query")) {
+                    required("project_ref", "string", "Project reference ID Supabase.")
+                    required("query", "string", "Query SQL yang akan dijalankan.")
+                }
+            ),
+            ToolSpec(
+                name = "supabase_api",
+                description = "Panggil Supabase Management API secara generik. Path relatif terhadap https://api.supabase.com.",
+                parameters = schema(required = listOf("method", "path")) {
+                    required("method", "string", "HTTP method.")
+                    required("path", "string", "Contoh: /v1/projects")
+                    optional("body", "object", "Body JSON opsional.")
+                }
+            ),
+            ToolSpec(
+                name = "ssh_exec",
+                description = "Jalankan perintah di VPS/server lewat SSH.",
+                parameters = schema(required = listOf("connection", "command")) {
+                    required("connection", "string", "ID atau nama koneksi SSH dari tab Koneksi.")
+                    required("command", "string", "Perintah shell di server.")
+                    optional("timeout_seconds", "integer", "Batas waktu 1-120 detik. Default 30.")
+                }
+            ),
+            ToolSpec(
+                name = "ssh_read_file",
+                description = "Baca file teks dari server lewat SSH/SFTP.",
+                parameters = schema(required = listOf("connection", "path")) {
+                    required("connection", "string", "ID atau nama koneksi SSH.")
+                    required("path", "string", "Path absolut file di server.")
+                }
+            ),
+            ToolSpec(
+                name = "ssh_write_file",
+                description = "Tulis atau timpa file di server lewat SSH/SFTP.",
+                parameters = schema(required = listOf("connection", "path", "content")) {
+                    required("connection", "string", "ID atau nama koneksi SSH.")
+                    required("path", "string", "Path absolut file di server.")
+                    required("content", "string", "Isi lengkap file.")
+                }
+            )
+        )
+
+        settings.plugins.filter { it.enabled }.forEach { plugin ->
+            tools += pluginSpec(plugin)
+        }
+        return tools
+    }
+
+    private fun pluginSpec(plugin: PluginConfig): ToolSpec = ToolSpec(
+        name = plugin.toolName(),
+        description = plugin.description.ifBlank {
+            "Plugin kustom '${plugin.name.ifBlank { plugin.id }}' (${plugin.method} ${plugin.url})."
+        },
+        parameters = buildJsonObject {
+            put("type", "object")
+            put("additionalProperties", JsonPrimitive(true))
+            put(
+                "description",
+                JsonPrimitive(
+                    "Payload bebas sesuai plugin. Untuk POST/PUT/PATCH dikirim sebagai body JSON; untuk GET dikirim sebagai query string."
+                )
+            )
+        }
+    )
+
+    fun buildSystemPrompt(settings: AppSettings, workspaceSummary: String): String {
+        val base = settings.systemPrompt.trim().ifBlank { DEFAULT_SYSTEM_PROMPT }
+        val catalog = specs(settings).joinToString("\n") { spec ->
+            buildJsonObject {
+                put("name", spec.name)
+                put("description", spec.description)
+                put("parameters", spec.parameters)
+            }.toString()
+        }
+        return """
+$base
+
+## Protokol tool (WAJIB diikuti)
+Kamu dapat memanggil SATU tool per respons. Untuk memanggil tool, balas dengan blok berpagar bahasa `tool` yang berisi JSON valid:
+
+```tool
+{"name":"nama_tool","arguments":{"contoh":"nilai"}}
+```
+
+Aturan protokol:
+- Hanya satu objek tool dalam satu respons. Jangan menaruh teks lain di dalam blok tool.
+- Jangan menulis blok tool bila tidak perlu memanggil tool.
+- Setelah blok tool, sistem akan menjalankan tool dan mengirim hasilnya sebagai observasi. Jangan pernah mengarang hasil tool.
+- Jika tool gagal, baca pesan errornya lalu perbaiki argumen atau pendekatanmu.
+- Jika tugas sudah selesai atau kamu butuh jawaban pengguna, balas teks biasa tanpa blok tool.
+- Path file lokal adalah relatif terhadap workspace. Jangan memakai prefix 'workspace/' atau path absolut perangkat.
+
+Konteks workspace saat ini:
+$workspaceSummary
+
+Daftar tool yang tersedia (JSON Schema):
+$catalog
+""".trimIndent()
+    }
+
+    fun parse(raw: String): ToolParseResult {
+        val block = extractToolBlock(raw) ?: return ToolParseResult.None
+        val visible = raw.replace(block.fullBlock, "").trim()
+        val jsonText = block.body.trim()
+        if (jsonText.isEmpty()) {
+            return ToolParseResult.Invalid("Blok tool kosong.", visible)
+        }
+        val obj = runCatching { KodexJson.parseToJsonElement(jsonText).jsonObject }.getOrNull()
+            ?: return ToolParseResult.Invalid("Blok tool bukan objek JSON yang valid.", visible)
+        val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (name.isBlank()) {
+            return ToolParseResult.Invalid("Tool call tidak memiliki field 'name'.", visible)
+        }
+        val argumentsElement = obj["arguments"] ?: obj["args"] ?: obj["parameters"]
+        val arguments: JsonObject = when (argumentsElement) {
+            null -> buildJsonObject { }
+            is JsonObject -> argumentsElement
+            is JsonPrimitive -> {
+                val text = argumentsElement.contentOrNull.orEmpty()
+                if (text.isBlank()) buildJsonObject { }
+                else runCatching { KodexJson.parseToJsonElement(text).jsonObject }.getOrNull()
+                    ?: return ToolParseResult.Invalid("Field 'arguments' harus berupa objek JSON.", visible)
+            }
+            else -> return ToolParseResult.Invalid("Field 'arguments' harus berupa objek JSON.", visible)
+        }
+        return ToolParseResult.Call(ToolCall(name, arguments), visible)
+    }
+
+    private data class ToolBlock(val body: String, val fullBlock: String)
+
+    private fun extractToolBlock(raw: String): ToolBlock? {
+        val lines = raw.lines()
+        val start = lines.indexOfFirst { it.trim().startsWith("```tool") }
+        if (start >= 0) {
+            var end = -1
+            for (i in start + 1 until lines.size) {
+                if (lines[i].trim() == "```") {
+                    end = i
+                    break
+                }
+            }
+            if (end > start) {
+                return ToolBlock(
+                    body = lines.subList(start + 1, end).joinToString("\n"),
+                    fullBlock = lines.subList(start, end + 1).joinToString("\n")
+                )
+            }
+            // Unclosed fence: treat the remaining lines as the attempted tool block.
+            return ToolBlock(
+                body = lines.subList(start + 1, lines.size).joinToString("\n"),
+                fullBlock = lines.subList(start, lines.size).joinToString("\n")
+            )
+        }
+
+        val open = raw.indexOf("<tool>")
+        val close = raw.indexOf("</tool>", startIndex = if (open >= 0) open else 0)
+        if (open >= 0 && close > open) {
+            return ToolBlock(
+                body = raw.substring(open + 6, close).trim(),
+                fullBlock = raw.substring(open, close + 7)
+            )
+        }
+        return null
+    }
+
+    private fun schema(
+        required: List<String> = emptyList(),
+        props: JsonObjectBuilder.() -> Unit
+    ): JsonObject = buildJsonObject {
+        put("type", "object")
+        putJsonObject("properties") { props() }
+        if (required.isNotEmpty()) {
+            put("required", buildJsonArray { required.forEach { add(JsonPrimitive(it)) } })
+        }
+    }
+
+    private fun JsonObjectBuilder.required(
+        name: String,
+        type: String,
+        description: String,
+        enumValues: List<String>? = null
+    ) = property(name, type, description, enumValues)
+
+    private fun JsonObjectBuilder.optional(
+        name: String,
+        type: String,
+        description: String,
+        enumValues: List<String>? = null
+    ) = property(name, type, description, enumValues)
+
+    private fun JsonObjectBuilder.property(
+        name: String,
+        type: String,
+        description: String,
+        enumValues: List<String>?
+    ) {
+        putJsonObject(name) {
+            put("type", type)
+            put("description", description)
+            if (type == "object") {
+                put("additionalProperties", JsonPrimitive(true))
+            }
+            if (!enumValues.isNullOrEmpty()) {
+                put("enum", JsonArray(enumValues.map { JsonPrimitive(it) }))
+            }
+        }
+    }
+}
