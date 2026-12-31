@@ -1,0 +1,44 @@
+name: Import source from MediaFire
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download zip from MediaFire
+        run: |
+          set -euo pipefail
+          curl -sL --retry 3 -A 'Mozilla/5.0' 'https://www.mediafire.com/file/ghutejlb7nopnlk/Kodex-source.zip/file' -o page.html
+          URL=$(grep -oE 'https://download[^\"]+' page.html | head -1)
+          test -n "$URL"
+          curl -sL --retry 3 "$URL" -o /tmp/kodex.zip
+          unzip -q /tmp/kodex.zip -d /tmp/src
+          ls -lh /tmp/kodex.zip
+
+      - name: Copy files into repository
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/src/kodex/.git
+          cp -a /tmp/src/kodex/. .
+          chmod +x gradlew
+          rm -f page.html
+          git status --short | head -80
+
+      - name: Commit and push
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m 'feat: import Kodex source'
+          git push
