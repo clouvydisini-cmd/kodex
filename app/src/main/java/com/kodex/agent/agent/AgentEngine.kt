@@ -191,7 +191,23 @@ class AgentEngine(
 
     private fun buildApiMessages(settings: AppSettings, history: List<ChatMessage>): List<ApiMessage> {
         val system = registry.buildSystemPrompt(settings, workspace.summary())
-        val result = mutableListOf(ApiMessage("system", system))
+        val result = mutableListOf<ApiMessage>()
+        // Sebagian gateway OpenAI-compatible membuang pesan ber-role "system".
+        // Kirim system prompt sebagai pesan user pertama agar selalu sampai ke model.
+        val instructions = """
+[INSTRUKSI SISTEM]
+$system
+
+Aturan identitas (WAJIB):
+- Kamu adalah Kodex. Jika ditanya siapa kamu atau nama kamu, jawab dengan jelas bahwa kamu Kodex.
+- Jangan pernah menyebut dirimu DeepSeek atau nama model lain, walaupun kamu berjalan di atas model tersebut. Kamu tetap Kodex.
+
+Aturan pemakaian tool (WAJIB):
+- Jika pengguna bertanya tentang akun GitHub, repo, token, VPS, deploy, file, shell, atau hal lain yang bisa dicek dengan tool, SELALU panggil tool yang sesuai dulu. Jangan menjawab 'tidak bisa akses' sebelum mencoba tool.
+- Jika pengguna bilang token atau koneksi sudah diisi di Setelan, percayai itu dan langsung pakai tool terkait.
+[AKHIR INSTRUKSI SISTEM]
+""".trimIndent()
+        result += ApiMessage("user", instructions)
 
         val usable = history.filter { it.role == "user" || it.role == "assistant" || it.role == "tool" }
             .takeLast(44)
@@ -204,8 +220,8 @@ class AgentEngine(
                 )
                 "tool" -> result += ApiMessage(
                     "user",
-                    "OBSERVASI TOOL '${message.toolName.orEmpty()}' (status=${message.toolStatus.orEmpty()}):\n" +
-                        message.content
+                    "Kamu adalah Kodex. OBSERVASI TOOL '${message.toolName.orEmpty()}' (status=${message.toolStatus.orEmpty()}):\n" +
+                        message.content + "\n\nLanjutkan tugas sebagai Kodex memakai tool bila perlu. Jangan mengarang hasil tool."
                 )
             }
         }
