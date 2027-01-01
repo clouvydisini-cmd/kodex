@@ -71,6 +71,11 @@ class ToolExecutor(
                         "github_list_issues" -> githubListIssues(call.arguments, settings)
                         "github_create_issue" -> githubCreateIssue(call.arguments, settings)
                         "github_api" -> githubGeneric(call.arguments, settings)
+                        "github_run_workflow" -> githubRunWorkflow(call.arguments, settings)
+                        "github_create_release" -> githubCreateRelease(call.arguments, settings)
+                        "github_create_branch" -> githubCreateBranch(call.arguments, settings)
+                        "github_create_pull_request" -> githubCreatePullRequest(call.arguments, settings)
+                        "github_push_files" -> githubPushFiles(call.arguments, settings)
                         "vercel_list_projects" -> vercelListProjects(settings)
                         "vercel_list_deployments" -> vercelListDeployments(call.arguments, settings)
                         "vercel_api" -> vercelGeneric(call.arguments, settings)
@@ -519,6 +524,173 @@ class ToolExecutor(
         return ToolExecutionResult(true, truncateOutput(formatted))
     }
 
+    private fun githubRunWorkflow(args: JsonObject, settings: AppSettings): ToolExecutionResult {
+        val (owner, repo) = resolveRepo(settings, args.stringArg("repo"))
+        val workflow = args.stringArg("workflow").trim()
+        require(workflow.isNotBlank()) { "Argumen 'workflow' wajib diisi." }
+        val ref = args.optStringArg("ref")
+        val inputs = args.objArg("inputs")
+        // resolve default branch if ref not given
+        var branch = ref
+        if (branch == null) {
+            val repoInfo = githubApi(settings, "GET", "/repos/$owner/$repo").requireSuccess("GitHub")
+            branch = (repoInfo.element() as? JsonObject)?.get("default_branch")?.jsonPrimitive?.contentOrNull ?: "main"
+        }
+        val payload = buildJsonObject {
+            put("ref", branch!!)
+            if (inputs != null) put("inputs", inputs)
+        }
+        val path = "/repos/$owner/$repo/actions/workflows/${URLEncoder.encode(workflow, "UTF-8")}/dispatches"
+        githubApi(settings, "POST", path, payload).requireSuccess("GitHub")
+        return ToolExecutionResult(true, "Workflow '$workflow' di-trigger pada branch '$branch' di $owner/$repo.")
+    }
+
+    private fun githubCreateRelease(args: JsonObject, settings: AppSettings): ToolExecutionResult {
+        val (owner, repo) = resolveRepo(settings, args.stringArg("repo"))
+        val tag = args.stringArg("tag").trim()
+        require(tag.isNotBlank()) { "Argumen 'tag' wajib diisi." }
+        val payload = buildJsonObject {
+            put("tag_name", tag)
+            put("name", args.stringArg("name", tag))
+            put("body", args.stringArg("body", ""))
+            put("draft", args.boolArg("draft", false))
+            put("prerelease", args.boolArg("prerelease", false))
+            val target = args.optStringArg("target_commitish")
+            if (target != null) put("target_commitish", target)
+        }
+        val result = githubApi(settings, "POST", "/repos/$owner/$repo/releases", payload).requireSuccess("GitHub")
+        val obj = result.element() as? JsonObject
+        val url = obj?.get("html_url")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val id = obj?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty()
+        return ToolExecutionResult(true, "Release dibuat: $tag\nID: $id\nURL: $url")
+    }
+
+    private fun githubCreateBranch(args: JsonObject, settings: AppSettings): ToolExecutionResult {
+        val (owner, repo) = resolveRepo(settings, args.stringArg("repo"))
+        val branch = args.stringArg("branch").trim()
+        require(branch.isNotBlank()) { "Argumen 'branch' wajib diisi." }
+        val from = args.optStringArg("from")
+        // resolve source sha
+        val sourceRef = from ?: run {
+            val repoInfo = githubApi(settings, "GET", "/repos/$owner/$repo").requireSuccess("GitHub")
+            (repoInfo.element() as? JsonObject)?.get("default_branch")?.jsonPrimitive?.contentOrNull ?: "main"
+        }
+        val refResult = githubApi(settings, "GET", "/repos/$owner/$repo/git/ref/heads/$sourceRef")
+        val sha = if (refResult.success) {
+            (refResult.element() as? JsonObject)?.get("object")?.jsonObject?.get("sha")?.jsonPrimitive?.contentOrNull
+        } else {
+            // maybe sourceRef is a commit sha already
+            sourceRef
+        } ?: throw IllegalStateException("Gagal mendapatkan SHA sumber untuk branch '$sourceRef'.")
+        val payload = buildJsonObject {
+            put("ref", "refs/heads/$branch")
+            put("sha", sha)
+        }
+        githubApi(settings, "POST", "/repos/$owner/$repo/git/refs", payload).requireSuccess("GitHub")
+        return ToolExecutionResult(true, "Branch '$branch' dibuat di $owner/$repo dari '$sourceRef'.")
+    }
+
+    private fun githubCreatePullRequest(args: JsonObject, settings: AppSettings): ToolExecutionResult {
+        val (owner, repo) = resolveRepo(settings, args.stringArg("repo"))
+        val title = args.stringArg("title").trim()
+        val head = args.stringArg("head").trim()
+        val base = args.stringArg("base").trim()
+        require(title.isNotBlank() && head.isNotBlank() && base.isNotBlank()) { "Argumen title/head/base wajib diisi." }
+        val payload = buildJsonObject {
+            put("title", title)
+            put("head", head)
+            put("base", base)
+            put("body", args.stringArg("body", ""))
+        }
+        val result = githubApi(settings, "POST", "/repos/$owner/$repo/pulls", payload).requireSuccess("GitHub")
+        val obj = result.element() as? JsonObject
+        val number = obj?.get("number")?.jsonPrimitive?.intOrNull
+        val url = obj?.get("html_url")?.jsonPrimitive?.contentOrNull.orEmpty()
+        return ToolExecutionResult(true, "Pull request #$number dibuat.\n$url")
+    }
+
+    private fun githubPushFiles(args: JsonObject, settings: AppSettings): ToolExecutionResult {
+        val (owner, repo) = resolveRepo(settings, args.stringArg("repo"))
+        val message = args.stringArg("message").ifBlank { "Update via Kodex" }
+        val branchArg = args.optStringArg("branch")
+        // resolve branch
+        val repoInfo = githubApi(settings, "GET", "/repos/$owner/$repo").requireSuccess("GitHub")
+        val repoObj = repoInfo.element() as? JsonObject
+        val defaultBranch = repoObj?.get("default_branch")?.jsonPrimitive?.contentOrNull ?: "main"
+        val branch = branchArg ?: defaultBranch
+
+        // get current commit sha of branch
+        val refResult = githubApi(settings, "GET", "/repos/$owner/$repo/git/ref/heads/${URLEncoder.encode(branch, "UTF-8").replace("+", "%20")}")
+        val parentSha = if (refResult.success) {
+            (refResult.element() as? JsonObject)?.get("object")?.jsonObject?.get("sha")?.jsonPrimitive?.contentOrNull
+        } else null
+
+        // build tree entries
+        val filesElement = args.get("files")
+        val filesArray = filesElement as? kotlinx.serialization.json.JsonArray
+            ?: throw IllegalStateException("Argumen 'files' harus array.")
+        // create blobs
+        val treeEntries = kotlinx.serialization.json.buildJsonArray {
+            for (item in filesArray) {
+                val obj = item as? JsonObject ?: continue
+                val path = obj["path"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val content = obj["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                require(path.isNotBlank()) { "Setiap file butuh 'path'." }
+                val blobPayload = buildJsonObject {
+                    put("content", content)
+                    put("encoding", "utf-8")
+                }
+                val blobResult = githubApi(settings, "POST", "/repos/$owner/$repo/git/blobs", blobPayload).requireSuccess("GitHub")
+                val blobSha = (blobResult.element() as? JsonObject)?.get("sha")?.jsonPrimitive?.contentOrNull
+                    ?: throw IllegalStateException("Gagal membuat blob untuk $path.")
+                add(buildJsonObject {
+                    put("path", path)
+                    put("mode", "100644")
+                    put("type", "blob")
+                    put("sha", blobSha)
+                })
+            }
+        }
+
+        val baseTreeSha = if (parentSha != null) {
+            val commitResult = githubApi(settings, "GET", "/repos/$owner/$repo/git/commits/$parentSha")
+            (commitResult.element() as? JsonObject)?.get("tree")?.jsonObject?.get("sha")?.jsonPrimitive?.contentOrNull
+        } else null
+
+        val treePayload = buildJsonObject {
+            if (baseTreeSha != null) put("base_tree", baseTreeSha)
+            put("tree", treeEntries)
+        }
+        val treeResult = githubApi(settings, "POST", "/repos/$owner/$repo/git/trees", treePayload).requireSuccess("GitHub")
+        val treeSha = (treeResult.element() as? JsonObject)?.get("sha")?.jsonPrimitive?.contentOrNull
+            ?: throw IllegalStateException("Gagal membuat tree.")
+
+        val commitPayload = buildJsonObject {
+            put("message", message)
+            put("tree", treeSha)
+            if (parentSha != null) put("parents", kotlinx.serialization.json.buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(parentSha)) })
+        }
+        val newCommitResult = githubApi(settings, "POST", "/repos/$owner/$repo/git/commits", commitPayload).requireSuccess("GitHub")
+        val newCommitSha = (newCommitResult.element() as? JsonObject)?.get("sha")?.jsonPrimitive?.contentOrNull
+            ?: throw IllegalStateException("Gagal membuat commit.")
+
+        if (parentSha == null) {
+            // create ref
+            val createRefPayload = buildJsonObject {
+                put("ref", "refs/heads/$branch")
+                put("sha", newCommitSha)
+            }
+            githubApi(settings, "POST", "/repos/$owner/$repo/git/refs", createRefPayload).requireSuccess("GitHub")
+        } else {
+            val updateRefPayload = buildJsonObject {
+                put("sha", newCommitSha)
+                put("force", false)
+            }
+            githubApi(settings, "PATCH", "/repos/$owner/$repo/git/refs/heads/$branch", updateRefPayload).requireSuccess("GitHub")
+        }
+        return ToolExecutionResult(true, "Berhasil push ${filesArray.size} file ke $owner/$repo branch '$branch'.\nCommit: ${newCommitSha.take(12)}")
+    }
+
     // ---------- Vercel ----------
 
     private fun vercelToken(settings: AppSettings): String {
@@ -795,7 +967,7 @@ class ToolExecutor(
             }
             executeHttp(method, urlBuilder.build().toString(), headers, null)
         } else {
-            executeHttp(method, plugin.url, headers, call.arguments.toString())
+            executeHttp(plugin.url, headers, call.arguments.toString())
         }
         val formatted = if (result.text.isBlank()) "(respons kosong)" else prettyIfJson(result.text)
         return ToolExecutionResult(result.success, truncateOutput("HTTP ${result.status}\n$formatted"))
