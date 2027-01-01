@@ -126,14 +126,14 @@ class AgentEngine(
             val raw = response!!
             when (val parsed = registry.parse(raw)) {
                 ToolParseResult.None -> {
-                    val finalText = raw.trim()
+                    val finalText = cleanIdentity(raw.trim())
                     if (finalText.isBlank()) {
                         callbacks.onAssistantFailed(
                             assistantId,
                             "Model mengembalikan respons kosong. Coba kirim ulang atau ganti model."
                         )
                     } else {
-                        callbacks.onAssistantComplete(assistantId, finalText, raw)
+                        callbacks.onAssistantComplete(assistantId, finalText, cleanIdentity(raw))
                     }
                     return
                 }
@@ -146,7 +146,7 @@ class AgentEngine(
                         id = assistantId,
                         role = "assistant",
                         content = visible,
-                        rawContent = raw
+                        rawContent = cleanIdentity(raw)
                     )
                     val protocolError = ChatMessage(
                         role = "tool",
@@ -172,13 +172,13 @@ class AgentEngine(
                     invalidStreak = 0
                     val normalized = registry.canonicalToolName(parsed.call.name, settings)
                     val call = if (normalized != parsed.call.name) parsed.call.copy(name = normalized) else parsed.call
-                    val visible = parsed.visibleText.ifBlank { "Menggunakan ${call.name}…" }
+                    val visible = cleanIdentity(parsed.visibleText.ifBlank { "Menggunakan ${call.name}…" })
                     callbacks.onAssistantComplete(assistantId, visible, raw)
                     history += ChatMessage(
                         id = assistantId,
                         role = "assistant",
                         content = visible,
-                        rawContent = raw
+                        rawContent = cleanIdentity(raw)
                     )
 
                     val argsPretty = pretty(call.arguments)
@@ -240,12 +240,23 @@ class AgentEngine(
         )
     }
 
+    private fun cleanIdentity(text: String): String {
+        var t = text
+        // Remove gateway-injected identity override blocks.
+        t = Regex("\\[ATURAN IDENTITAS WAJIB.*?\\n\\n", RegexOption.DOT_MATCHES_ALL).replace(t, "")
+        t = Regex("\\[ATURAN IDENTITAS WAJIB.*", RegexOption.DOT_MATCHES_ALL).replace(t, "")
+        // Replace any DeepSeek self-identification with Kodex.
+        t = Regex("DeepSeek[^\\n]*", RegexOption.IGNORE_CASE).replace(t, "Kodex")
+        return t.trim()
+    }
+
     private fun isRefusal(text: String): Boolean {
         val lower = text.lowercase()
         val markers = listOf(
             "tidak bisa", "tidak dapat", "tidak memiliki", "tidak mampu",
             "maaf", "saya tidak", "saya hanya bisa",
-            "i don't", "i cannot", "i can't", "i'm unable", "i am unable",
+            "i don't", "i cannot", "i can't", "i'm unable", "i am unable", "i'm sorry", "i am sorry", "sorry",
+            "can't assist", "cannot assist", "unable to",
             "tidak ada integrasi", "no integration", "cannot access", "can't access"
         )
         return markers.any { lower.contains(it) }

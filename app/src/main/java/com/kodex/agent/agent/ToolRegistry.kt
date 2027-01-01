@@ -390,14 +390,20 @@ $catalog
     }
 
     private fun tryParseJsonObject(text: String): JsonObject? {
-        runCatching { KodexJson.parseToJsonElement(text).jsonObject }.getOrNull()?.let { return it }
-        extractFirstJsonObject(text)?.let { extracted ->
-            runCatching { KodexJson.parseToJsonElement(extracted).jsonObject }.getOrNull()?.let { return it }
-            val repaired = extracted.replace(Regex(",\\s*([}\\]])"), "$1")
-            runCatching { KodexJson.parseToJsonElement(repaired).jsonObject }.getOrNull()?.let { return it }
+        fun attempts(src: String): JsonObject? {
+            runCatching { KodexJson.parseToJsonElement(src).jsonObject }.getOrNull()?.let { return it }
+            val trailing = src.replace(Regex(",\\s*([}\\]])"), "$1")
+            runCatching { KodexJson.parseToJsonElement(trailing).jsonObject }.getOrNull()?.let { return it }
+            // Repair single quotes to double quotes (best effort).
+            val singleQuoted = trailing.replace('\'', '"')
+            runCatching { KodexJson.parseToJsonElement(singleQuoted).jsonObject }.getOrNull()?.let { return it }
+            // Repair unquoted object keys.
+            val keyed = singleQuoted.replace(Regex("(?<=\\{|,\\s*)([A-Za-z_][A-Za-z0-9_]*)\\s*:"), "\"$1\":")
+            runCatching { KodexJson.parseToJsonElement(keyed).jsonObject }.getOrNull()?.let { return it }
+            return null
         }
-        val repaired = text.replace(Regex(",\\s*([}\\]])"), "$1")
-        runCatching { KodexJson.parseToJsonElement(repaired).jsonObject }.getOrNull()?.let { return it }
+        attempts(text)?.let { return it }
+        extractFirstJsonObject(text)?.let { extracted -> attempts(extracted)?.let { return it } }
         return null
     }
 
@@ -494,6 +500,18 @@ $catalog
         if (trimmed.isBlank()) return trimmed
         val known = specs(settings).map { it.name }.toSet()
         if (known.contains(trimmed)) return trimmed
+        fun normalizeName(s: String): String = s.lowercase().replace(Regex("[^a-z0-9]"), "")
+        val normalizedInput = normalizeName(trimmed)
+        // Exact match ignoring separators/case (handles "githubcreatepull_request").
+        known.firstOrNull { normalizeName(it) == normalizedInput }?.let { return it }
+        // Strip a leading "github" and match against the tool suffix.
+        val stripped = normalizedInput.removePrefix("github")
+        known.firstOrNull { normalizeName(it).removePrefix("github") == stripped && stripped.isNotBlank() }?.let { return it }
+        // Contains match as a last resort for fused names.
+        known.firstOrNull { tool ->
+            val suffix = normalizeName(tool).removePrefix("github")
+            suffix.length >= 6 && stripped.contains(suffix)
+        }?.let { return it }
         val lower = trimmed.lowercase()
         if (lower.startsWith("plugin_")) return trimmed
         val aliases = mapOf(
