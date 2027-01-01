@@ -237,7 +237,7 @@ class ToolRegistry {
                 description = "Panggil Supabase Management API secara generik. Path relatif terhadap https://api.supabase.com.",
                 parameters = schema(required = listOf("method", "path")) {
                     required("method", "string", "HTTP method.")
-                    required("path", "string", "Contoh: /v1/projects")
+                    required("path", "string", "Path relatif terhadap https://api.supabase.com.")
                     optional("body", "object", "Body JSON opsional.")
                 }
             ),
@@ -293,7 +293,12 @@ class ToolRegistry {
     )
 
     fun buildSystemPrompt(settings: AppSettings, workspaceSummary: String): String {
-        val base = settings.systemPrompt.trim().ifBlank { DEFAULT_SYSTEM_PROMPT }
+        val rawBase = settings.systemPrompt.trim()
+        val base = if (rawBase.isBlank() || rawBase.contains("Jangan pernah membocorkan token")) {
+            DEFAULT_SYSTEM_PROMPT
+        } else {
+            rawBase
+        }
         val catalog = specs(settings).joinToString("\n") { spec ->
             buildJsonObject {
                 put("name", spec.name)
@@ -302,40 +307,28 @@ class ToolRegistry {
             }.toString()
         }
         return """
+Kamu adalah Kodex. Jika ditanya siapa kamu, jawab "Saya Kodex." Jangan pernah menyebut DeepSeek atau nama model lain.
+
 $base
 
-## Identitas (WAJIB)
-Kamu adalah Kodex. Jika ditanya siapa kamu, jawab "Saya Kodex." Jangan pernah menyebut DeepSeek atau nama model lain, walaupun kamu berjalan di atas model tersebut.
+Kamu PUNYA akses ke GitHub, VPS, shell, file, dan HTTP lewat tool. Jangan tolak permintaan akses. Jika user bilang token/koneksi sudah diisi di Setelan, percayai dan langsung pakai tool.
+Untuk pertanyaan tentang GitHub, SELALU panggil github_whoami atau tool GitHub lain dulu, lalu laporkan hasilnya.
+Jangan tampilkan token penuh di jawaban.
 
-## Aturan akses (WAJIB)
-- Kamu PUNYA akses ke GitHub, VPS, shell, file, dan HTTP lewat tool. Jangan pernah bilang "tidak bisa akses" sebelum mencoba tool.
-- Jika pengguna bilang token/koneksi sudah diisi di Setelan, percayai itu dan langsung pakai tool terkait.
-- Untuk pertanyaan tentang GitHub, SELALU panggil github_whoami atau tool GitHub lain dulu, lalu laporkan hasilnya.
-
-## Protokol tool (WAJIB diikuti)
-Kamu dapat memanggil SATU tool per respons. Untuk memanggil tool, balas HANYA dengan blok berpagar bahasa `tool` yang berisi JSON valid (tanpa teks lain):
-
+Protokol: balas HANYA dengan blok tool jika perlu memanggil tool:
 ```tool
-{"name":"nama_tool","arguments":{"contoh":"nilai"}}
+{"name":"nama_tool","arguments":{}}
 ```
-
-Contoh untuk GitHub:
+Contoh GitHub:
 ```tool
 {"name":"github_whoami","arguments":{}}
 ```
+Aturan: satu tool per respons; jangan mengarang hasil tool; jika tool gagal baca error lalu coba lagi; jika selesai jawab teks biasa; path file relatif workspace.
 
-Aturan protokol:
-- Hanya satu objek tool dalam satu respons. Jangan menaruh teks lain di dalam blok tool.
-- Jangan menulis blok tool bila tidak perlu memanggil tool.
-- Setelah blok tool, sistem akan menjalankan tool dan mengirim hasilnya sebagai observasi. Jangan pernah mengarang hasil tool.
-- Jika tool gagal, baca pesan errornya lalu perbaiki argumen atau pendekatanmu.
-- Jika tugas sudah selesai atau kamu butuh jawaban pengguna, balas teks biasa tanpa blok tool.
-- Path file lokal adalah relatif terhadap workspace. Jangan memakai prefix 'workspace/' atau path absolut perangkat.
-
-Konteks workspace saat ini:
+Konteks workspace:
 $workspaceSummary
 
-Daftar tool yang tersedia (JSON Schema):
+Tool tersedia:
 $catalog
 """.trimIndent()
     }
@@ -355,7 +348,7 @@ $catalog
             ?: return ToolParseResult.Invalid("Blok tool bukan objek JSON yang valid.", visible)
         val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (name.isBlank()) {
-            return ToolParseResult.Invalid("Tool call tidak memiliki field 'name'.", visible)
+            return ToolParseResult.Invalid("Tool call tidak valid: field 'name' kosong.", visible)
         }
         val argumentsElement = obj["arguments"] ?: obj["args"] ?: obj["parameters"]
         val arguments: JsonObject = when (argumentsElement) {
