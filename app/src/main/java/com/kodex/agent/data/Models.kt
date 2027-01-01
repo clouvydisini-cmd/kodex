@@ -93,8 +93,8 @@ data class WorkspaceFile(
 
 data class TerminalEntry(
     val id: String = newId(),
-    val command: String = null,
-    val output: String ,
+    val command: String? = null,
+    val output: String,
     val isError: Boolean = false,
     val running: Boolean = false
 )
