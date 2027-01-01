@@ -43,6 +43,7 @@ class AgentEngine(
         val history = conversation.messages.toMutableList()
         val maxSteps = settings.maxSteps.coerceIn(1, 30)
         var invalidStreak = 0
+        val successfulSignatures = mutableSetOf<String>()
 
         for (step in 1..maxSteps) {
             // The public gateway allows 2 req/s (burst 20). Keep sequential calls gentle.
@@ -211,11 +212,23 @@ class AgentEngine(
                     replaceHistory(history, toolMessage)
                     callbacks.onToolUpdated(toolMessage)
 
+                    val signature = "${call.name}::${argsPretty}"
+                    if (successfulSignatures.contains(signature)) {
+                        toolMessage = toolMessage.copy(
+                            content = "Tool ini sudah dipanggil sebelumnya dengan argumen yang sama. Gunakan hasil sebelumnya; jangan panggil ulang.",
+                            toolStatus = "success"
+                        )
+                        replaceHistory(history, toolMessage)
+                        callbacks.onToolUpdated(toolMessage)
+                        continue
+                    }
+
                     val result = executor.execute(call, settings)
                     toolMessage = toolMessage.copy(
                         content = truncateOutput(result.output, 20_000),
                         toolStatus = if (result.success) "success" else "error"
                     )
+                    if (result.success) successfulSignatures += signature
                     replaceHistory(history, toolMessage)
                     callbacks.onToolUpdated(toolMessage)
                 }
