@@ -92,9 +92,11 @@ class AgentEngine(
 
             // If the model refused without trying a tool, nudge it once to call the tool.
             val lastUser = history.lastOrNull { it.role == "user" }?.content.orEmpty()
-            if (!nudged && registry.parse(response!!) is ToolParseResult.None && (isRefusal(response!!) || needsTool(lastUser))) {
+            val lastUserIndex = history.indexOfLast { it.role == "user" }
+            val toolCalledThisTurn = lastUserIndex >= 0 && history.subList(lastUserIndex + 1, history.size).any { it.role == "tool" }
+            if (!nudged && !toolCalledThisTurn && registry.parse(response!!) is ToolParseResult.None && (isRefusal(response!!) || needsTool(lastUser))) {
                 nudged = true
-                extraNudge = "Kamu belum memanggil tool. Untuk pertanyaan ini kamu WAJIB memanggil tool yang sesuai sekarang (misal github_whoami). Balas HANYA dengan blok ```tool {...}```. Jangan jawab teks."
+                extraNudge = "Kamu belum memanggil tool. Untuk permintaan ini kamu WAJIB memanggil tool yang sesuai sekarang. Pilih dari daftar tool valid (misal github_list_repos untuk daftar repo, github_whoami untuk akun). Balas HANYA dengan blok ```tool {\"name\":\"...\",\"arguments\":{...}}```. Jangan jawab teks."
                 rawBuilder.setLength(0)
                 callbacks.onAssistantReset(assistantId)
                 response = null

@@ -312,9 +312,11 @@ Kamu adalah Kodex. Jika ditanya siapa kamu, jawab "Saya Kodex." Jangan pernah me
 $base
 
 Kamu PUNYA akses ke GitHub, VPS, shell, file, dan HTTP lewat tool. Jangan tolak permintaan akses. Jika user bilang token/koneksi sudah diisi di Setelan, percayai dan langsung pakai tool.
-Untuk pertanyaan tentang GitHub, SELALU panggil github_whoami atau tool GitHub lain dulu, lalu laporkan hasilnya.
+Untuk pertanyaan tentang GitHub, SELALU panggil tool GitHub yang sesuai dulu, lalu laporkan hasilnya.
+Pemetaan: cek/list repo atau \"repo gw\" -> github_list_repos; info akun/profil -> github_whoami; baca file repo -> github_read_file; buat repo -> github_create_repo; issue -> github_list_issues/github_create_issue.
 Gunakan HANYA nama tool dari daftar Tool tersedia. Jangan membuat nama tool baru.
 Nama tool GitHub yang valid: github_whoami, github_list_repos, github_read_file, github_write_file, github_create_repo, github_list_issues, github_create_issue, github_run_workflow, github_create_release, github_create_branch, github_create_pull_request, github_push_files, github_api.
+Jika tool sudah dipanggil, lanjutkan dengan jawaban berdasarkan hasilnya; jangan panggil tool yang sama berulang.
 Jangan tampilkan token penuh di jawaban.
 
 Protokol: jika perlu tool, balas HANYA dengan satu blok tool (tanpa teks lain):
@@ -337,46 +339,91 @@ $catalog
     }
 
     fun parse(raw: String): ToolParseResult {
-        val block = extractToolBlock(raw) ?: run {
-            // Fallback: find a JSON object containing a "name" field anywhere in the text.
-            val found = findJsonObjectWithKey(raw, "name")
-            if (found != null) ToolBlock(body = found, fullBlock = found) else null
-        } ?: return ToolParseResult.None
-        val visible = raw.replace(block.fullBlock, "").trim()
-        val jsonText = block.body.trim()
-        if (jsonText.isEmpty()) {
-            return ToolParseResult.Invalid("Blok tool kosong.", visible)
-        }
-        val obj = runCatching { KodexJson.parseToJsonElement(jsonText).jsonObject }.getOrNull()
-            ?: return ToolParseResult.Invalid("Blok tool bukan objek JSON yang valid.", visible)
-        val name = extractToolName(obj)
-        if (name.isBlank()) {
-            return ToolParseResult.Invalid("Tool call tidak valid: field 'name' kosong.", visible)
-        }
-        val aliasKeysSet = setOf("name", "tool", "function", "action", "tool_name", "function_name", "command", "toolName")
-        val argumentsElement = obj["arguments"] ?: obj["args"] ?: obj["parameters"] ?: obj["params"] ?: obj["input"] ?: obj["inputs"]
-        val arguments: JsonObject = when (argumentsElement) {
-            null -> {
-                // Support flat form: {"name":"tool","repo":"..."}.
-                val flat = buildJsonObject {
-                    obj.forEach { (k, v) ->
-                        if (k !in aliasKeysSet && k !in setOf("arguments", "args", "parameters", "params", "input", "inputs")) {
-                            put(k, v)
+        val fenceBlock = extractToolBlock(raw)
+        val candidates = mutableListOf<Pair<String, String>>()
+        if (fenceBlock != null) candidates += fenceBlock.body to fenceBlock.fullBlock
+        // Fallback: find a JSON object containing a "name" field anywhere in the text.
+        findJsonObjectWithKey(raw, "name")?.let { candidates += it to it }
+        if (candidates.isEmpty()) return ToolParseResult.None
+
+        for ((body, fullBlock) in candidates) {
+            val visible = raw.replace(fullBlock, "").trim()
+            val jsonText = body.trim()
+            if (jsonText.isEmpty()) continue
+            val obj = tryParseJsonObject(jsonText) ?: continue
+            val name = extractToolName(obj)
+            if (name.isBlank()) continue
+            val aliasKeysSet = setOf("name", "tool", "function", "action", "tool_name", "function_name", "command", "toolName")
+            val argumentsElement = obj["arguments"] ?: obj["args"] ?: obj["parameters"] ?: obj["params"] ?: obj["input"] ?: obj["inputs"]
+            val arguments: JsonObject = when (argumentsElement) {
+                null -> {
+                    // Support flat form: {"name":"tool","repo":"..."}.
+                    val flat = buildJsonObject {
+                        obj.forEach { (k, v) ->
+                            if (k !in aliasKeysSet && k !in setOf("arguments", "args", "parameters", "params", "input", "inputs")) {
+                                put(k, v)
+                            }
                         }
                     }
+                    flat
                 }
-                flat
+                is JsonObject -> argumentsElement
+                is JsonPrimitive -> {
+                    val text = argumentsElement.contentOrNull.orEmpty()
+                    if (text.isBlank()) buildJsonObject { }
+                    else runCatching { KodexJson.parseToJsonElement(text).jsonObject }.getOrNull()
+                        ?: return ToolParseResult.Invalid("Field 'arguments' harus berupa objek JSON.", visible)
+                }
+                else -> return ToolParseResult.Invalid("Field 'arguments' harus berupa objek JSON.", visible)
             }
-            is JsonObject -> argumentsElement
-            is JsonPrimitive -> {
-                val text = argumentsElement.contentOrNull.orEmpty()
-                if (text.isBlank()) buildJsonObject { }
-                else runCatching { KodexJson.parseToJsonElement(text).jsonObject }.getOrNull()
-                    ?: return ToolParseResult.Invalid("Field 'arguments' harus berupa objek JSON.", visible)
-            }
-            else -> return ToolParseResult.Invalid("Field 'arguments' harus berupa objek JSON.", visible)
+            return ToolParseResult.Call(ToolCall(name, arguments), visible)
         }
-        return ToolParseResult.Call(ToolCall(name, arguments), visible)
+
+        // We had a fence but could not parse any valid object.
+        if (fenceBlock != null) {
+            val visible = raw.replace(fenceBlock.fullBlock, "").trim()
+            val jsonText = fenceBlock.body.trim()
+            return if (jsonText.isEmpty()) ToolParseResult.Invalid("Blok tool kosong.", visible)
+            else ToolParseResult.Invalid("Blok tool bukan objek JSON yang valid.", visible)
+        }
+        return ToolParseResult.None
+    }
+
+    private fun tryParseJsonObject(text: String): JsonObject? {
+        runCatching { KodexJson.parseToJsonElement(text).jsonObject }.getOrNull()?.let { return it }
+        extractFirstJsonObject(text)?.let { extracted ->
+            runCatching { KodexJson.parseToJsonElement(extracted).jsonObject }.getOrNull()?.let { return it }
+            val repaired = extracted.replace(Regex(",\\s*([}\\]])"), "$1")
+            runCatching { KodexJson.parseToJsonElement(repaired).jsonObject }.getOrNull()?.let { return it }
+        }
+        val repaired = text.replace(Regex(",\\s*([}\\]])"), "$1")
+        runCatching { KodexJson.parseToJsonElement(repaired).jsonObject }.getOrNull()?.let { return it }
+        return null
+    }
+
+    private fun extractFirstJsonObject(text: String): String? {
+        val start = text.indexOf('{')
+        if (start < 0) return null
+        var depth = 0
+        var inStr = false
+        var esc = false
+        var end = -1
+        for (j in start until text.length) {
+            val c = text[j]
+            if (inStr) {
+                if (esc) esc = false
+                else if (c == '\\') esc = true
+                else if (c == '"') inStr = false
+            } else {
+                when (c) {
+                    '"' -> inStr = true
+                    '{' -> depth++
+                    '}' -> { depth--; if (depth == 0) { end = j; break } }
+                }
+            }
+        }
+        if (end > start) return text.substring(start, end + 1)
+        return null
     }
 
     private fun extractToolName(obj: JsonObject): String {
