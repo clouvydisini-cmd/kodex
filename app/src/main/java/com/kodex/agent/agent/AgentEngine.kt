@@ -167,7 +167,8 @@ class AgentEngine(
 
                 is ToolParseResult.Call -> {
                     invalidStreak = 0
-                    val call = parsed.call
+                    val normalized = registry.canonicalToolName(parsed.call.name, settings)
+                    val call = if (normalized != parsed.call.name) parsed.call.copy(name = normalized) else parsed.call
                     val visible = parsed.visibleText.ifBlank { "Menggunakan ${call.name}…" }
                     callbacks.onAssistantComplete(assistantId, visible, raw)
                     history += ChatMessage(

@@ -85,7 +85,7 @@ class ToolExecutor(
                         "ssh_exec" -> sshExec(call.arguments, settings)
                         "ssh_read_file" -> sshReadFile(call.arguments, settings)
                         "ssh_write_file" -> sshWriteFile(call.arguments, settings)
-                        else -> ToolExecutionResult(false, "Tool tidak dikenal: ${call.name}")
+                        else -> ToolExecutionResult(false, "Tool tidak dikenal: ${call.name}. Gunakan salah satu tool yang terdaftar, misal github_whoami atau github_list_repos.")
                     }
                 }
             } catch (cancel: CancellationException) {

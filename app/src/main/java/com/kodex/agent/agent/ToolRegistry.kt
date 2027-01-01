@@ -313,6 +313,8 @@ $base
 
 Kamu PUNYA akses ke GitHub, VPS, shell, file, dan HTTP lewat tool. Jangan tolak permintaan akses. Jika user bilang token/koneksi sudah diisi di Setelan, percayai dan langsung pakai tool.
 Untuk pertanyaan tentang GitHub, SELALU panggil github_whoami atau tool GitHub lain dulu, lalu laporkan hasilnya.
+Gunakan HANYA nama tool dari daftar Tool tersedia. Jangan membuat nama tool baru.
+Nama tool GitHub yang valid: github_whoami, github_list_repos, github_read_file, github_write_file, github_create_repo, github_list_issues, github_create_issue, github_run_workflow, github_create_release, github_create_branch, github_create_pull_request, github_push_files, github_api.
 Jangan tampilkan token penuh di jawaban.
 
 Protokol: jika perlu tool, balas HANYA dengan satu blok tool (tanpa teks lain):
@@ -438,6 +440,48 @@ $catalog
             }
             if (i >= raw.length) return null
         }
+    }
+
+    fun canonicalToolName(name: String, settings: AppSettings): String {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return trimmed
+        val known = specs(settings).map { it.name }.toSet()
+        if (known.contains(trimmed)) return trimmed
+        val lower = trimmed.lowercase()
+        if (lower.startsWith("plugin_")) return trimmed
+        val aliases = mapOf(
+            "repo_checker" to "github_list_repos",
+            "check_repo" to "github_list_repos",
+            "github_check_repo" to "github_list_repos",
+            "github_repo_check" to "github_list_repos",
+            "github_check" to "github_whoami",
+            "account_checker" to "github_whoami",
+            "check_account" to "github_whoami",
+            "github_account" to "github_whoami"
+        )
+        aliases[lower]?.let { if (known.contains(it)) return it }
+        val githubish = lower.contains("github") || lower.contains("git") || lower.contains("repo") ||
+            lower.contains("issue") || lower.contains("workflow") || lower.contains("release") ||
+            lower.contains("branch") || lower.contains("pull") || lower.contains("pr") ||
+            lower.contains("account") || lower.contains("whoami")
+        if (!githubish) return trimmed
+        // Heuristic mapping for common invented names.
+        if (lower.contains("whoami") || lower.contains("account") || lower.contains("profile") ||
+            lower == "me" || lower.contains("_me") || lower.endsWith("me")
+        ) return "github_whoami"
+        if (lower.contains("repo") && (lower.contains("list") || lower.contains("check") || lower.contains("all") ||
+                lower.contains("get") || lower.contains("show"))) return "github_list_repos"
+        if (lower.contains("create") && lower.contains("repo")) return "github_create_repo"
+        if (lower.contains("read") && lower.contains("file")) return "github_read_file"
+        if (lower.contains("write") && lower.contains("file")) return "github_write_file"
+        if (lower.contains("push") && lower.contains("file")) return "github_push_files"
+        if (lower.contains("issue") && (lower.contains("create") || lower.contains("new") || lower.contains("add"))) return "github_create_issue"
+        if (lower.contains("issue")) return "github_list_issues"
+        if (lower.contains("workflow") || lower.contains("action")) return "github_run_workflow"
+        if (lower.contains("release")) return "github_create_release"
+        if (lower.contains("branch")) return "github_create_branch"
+        if (lower.contains("pull") || lower.contains("pr")) return "github_create_pull_request"
+        return trimmed
     }
 
     private data class ToolBlock(val body: String, val fullBlock: String)
