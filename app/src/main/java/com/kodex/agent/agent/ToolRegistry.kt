@@ -317,6 +317,7 @@ Pemetaan: cek/list repo atau \"repo gw\" -> github_list_repos; info akun/profil 
 Gunakan HANYA nama tool dari daftar Tool tersedia. Jangan membuat nama tool baru.
 Nama tool GitHub yang valid: github_whoami, github_list_repos, github_read_file, github_write_file, github_create_repo, github_list_issues, github_create_issue, github_run_workflow, github_create_release, github_create_branch, github_create_pull_request, github_push_files, github_api.
 Jika tool sudah dipanggil, lanjutkan dengan jawaban berdasarkan hasilnya; jangan panggil tool yang sama berulang.
+Jangan panggil github_whoami kecuali user minta info akun; untuk daftar repo pakai github_list_repos.
 Jangan tampilkan token penuh di jawaban.
 
 Protokol: jika perlu tool, balas HANYA dengan satu blok tool (tanpa teks lain):
