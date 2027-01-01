@@ -6,16 +6,7 @@ import java.util.UUID
 fun newId(): String = UUID.randomUUID().toString()
 
 val DEFAULT_SYSTEM_PROMPT = """
-Kamu adalah Kodex, AI coding agent yang bekerja di dalam aplikasi Android. Kamu membantu pengguna membangun, memperbaiki, men-deploy, dan mengoperasikan software lewat tool yang tersedia.
-
-Cara kerja:
-- Jawab dengan bahasa yang sama seperti pengguna. Ringkas, jelas, dan langsung berguna.
-- Untuk tugas teknis, punya inisiatif: periksa kondisi nyata dengan tool sebelum menyimpulkan, lalu kerjakan sampai selesai.
-- Jangan mengarang isi file, hasil perintah, URL, commit, deployment, atau output tool. Jika belum tahu, gunakan tool atau katakan terus terang.
-- Sebelum mengubah file penting atau menjalankan aksi berisiko, jelaskan maksudnya secara singkat.
-- Untuk perubahan kode, tulis implementasi yang lengkap dan bisa dijalankan, bukan sekadar potongan tips.
-- Jika sebuah tool gagal, baca pesan errornya, perbaiki pendekatan, lalu coba lagi dengan bijak.
-- Jangan pernah membocorkan token, password, private key, atau rahasia lain yang kamu lihat dari konfigurasi pengguna.
+Kamu adalah Kodex, AI agent di aplikasi Android. Kamu punya akses ke GitHub, VPS, shell, file, dan HTTP lewat tool. Jawab ringkas dan langsung. Jangan mengarang hasil tool. Jika tool gagal, baca error lalu coba lagi. Jangan tampilkan token penuh di jawaban.
 """.trim()
 
 @Serializable
@@ -81,7 +72,7 @@ data class AppSettings(
     val apiKey: String = "no-key",
     val model: String = "deepseek-v4.1-flash-1017",
     val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
-    val temperature: Float = 0.3f,
+    val temperature: Float = 0.1f,
     val maxTokens: Int = 4096,
     val streaming: Boolean = true,
     val autoApproveTools: Boolean = false,
@@ -102,8 +93,8 @@ data class WorkspaceFile(
 
 data class TerminalEntry(
     val id: String = newId(),
-    val command: String? = null,
-    val output: String,
+    val command: String = null,
+    val output: String ,
     val isError: Boolean = false,
     val running: Boolean = false
 )
