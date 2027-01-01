@@ -87,16 +87,16 @@ class ToolRegistry {
                 }
             ),
             ToolSpec(
-                name = "github_whoami",
-                description = "Ambil informasi akun GitHub yang terhubung.",
-                parameters = schema {}
-            ),
-            ToolSpec(
                 name = "github_list_repos",
-                description = "List repository milik akun GitHub yang terhubung.",
+                description = "List semua repository milik akun GitHub yang terhubung. Pakai ini untuk 'cek repo', 'repo gw', 'daftar repo'.",
                 parameters = schema {
                     optional("per_page", "integer", "Jumlah repo, 1-100. Default 20.")
                 }
+            ),
+            ToolSpec(
+                name = "github_whoami",
+                description = "Ambil info akun GitHub yang terhubung (login, nama, jumlah repo publik). HANYA untuk info akun/profil. BUKAN untuk daftar/cek repository; untuk itu pakai github_list_repos.",
+                parameters = schema {}
             ),
             ToolSpec(
                 name = "github_read_file",

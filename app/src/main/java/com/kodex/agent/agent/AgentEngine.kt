@@ -171,7 +171,15 @@ class AgentEngine(
                 is ToolParseResult.Call -> {
                     invalidStreak = 0
                     val normalized = registry.canonicalToolName(parsed.call.name, settings)
-                    val call = if (normalized != parsed.call.name) parsed.call.copy(name = normalized) else parsed.call
+                    var call = if (normalized != parsed.call.name) parsed.call.copy(name = normalized) else parsed.call
+                    // Koreksi intent: model lemah sering memilih github_whoami untuk permintaan repo.
+                    if (call.name == "github_whoami") {
+                        val lastUserText = history.lastOrNull { it.role == "user" }?.content.orEmpty().lowercase()
+                        val wantsRepo = lastUserText.contains("repo") || lastUserText.contains("repository")
+                        if (wantsRepo) {
+                            call = call.copy(name = "github_list_repos")
+                        }
+                    }
                     val visible = cleanIdentity(parsed.visibleText.ifBlank { "Menggunakan ${call.name}…" })
                     callbacks.onAssistantComplete(assistantId, visible, raw)
                     history += ChatMessage(
