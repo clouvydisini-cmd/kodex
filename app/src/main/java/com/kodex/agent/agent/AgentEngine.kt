@@ -53,11 +53,15 @@ class AgentEngine(
             val rawBuilder = StringBuilder()
             var attempt = 0
             var response: String? = null
+            var nudged = false
+            var extraNudge: String? = null
             while (response == null) {
                 try {
+                    val msgs = buildApiMessages(settings, history).toMutableList()
+                    if (extraNudge != null) msgs += ApiMessage("user", extraNudge)
                     response = client.streamChat(
                         settings = settings,
-                        messages = buildApiMessages(settings, history),
+                        messages = msgs,
                         onDelta = { delta ->
                             rawBuilder.append(delta)
                             callbacks.onAssistantDelta(assistantId, delta)
@@ -85,7 +89,36 @@ class AgentEngine(
                 }
             }
 
-            val raw = response
+            // If the model refused without trying a tool, nudge it once to call the tool.
+            if (!nudged && registry.parse(response!!) is ToolParseResult.None && isRefusal(response!!)) {
+                nudged = true
+                extraNudge = "Kamu belum memanggil tool. Untuk pertanyaan ini kamu WAJIB memanggil tool yang sesuai sekarang (misal github_whoami). Balas HANYA dengan blok ```tool {...}```. Jangan jawab teks."
+                rawBuilder.setLength(0)
+                callbacks.onAssistantReset(assistantId)
+                response = null
+                // re-enter loop with nudge
+                while (response == null) {
+                    try {
+                        val msgs = buildApiMessages(settings, history).toMutableList()
+                        msgs += ApiMessage("user", extraNudge!!)
+                        response = client.streamChat(
+                            settings = settings,
+                            messages = msgs,
+                            onDelta = { delta ->
+                                rawBuilder.append(delta)
+                                callbacks.onAssistantDelta(assistantId, delta)
+                            }
+                        )
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: Exception) {
+                        callbacks.onAssistantFailed(assistantId, error.message ?: "Gagal menghubungi model.")
+                        return
+                    }
+                }
+            }
+
+            val raw = response!!
             when (val parsed = registry.parse(raw)) {
                 ToolParseResult.None -> {
                     val finalText = raw.trim()
@@ -178,6 +211,16 @@ class AgentEngine(
         callbacks.onNotice(
             "Batas langkah agen ($maxSteps) tercapai. Naikkan Max steps di Setelan atau minta agent melanjutkan pekerjaan."
         )
+    }
+
+    private fun isRefusal(text: String): Boolean {
+        val lower = text.lowercase()
+        val markers = listOf(
+            "tidak bisa akses", "tidak dapat mengakses", "tidak memiliki akses",
+            "i don't have access", "i cannot access", "i can't access",
+            "tidak bisa memeriksa", "tidak dapat memeriksa"
+        )
+        return markers.any { lower.contains(it) }
     }
 
     private fun replaceHistory(history: MutableList<ChatMessage>, message: ChatMessage) {
