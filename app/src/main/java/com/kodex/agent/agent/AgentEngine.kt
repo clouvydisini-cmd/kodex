@@ -93,7 +93,7 @@ class AgentEngine(
             val lastUser = history.lastOrNull { it.role == "user" }?.content.orEmpty()
             if (!nudged && registry.parse(response!!) is ToolParseResult.None && (isRefusal(response!!) || needsTool(lastUser))) {
                 nudged = true
-                extraNudge = "Kamu belum memanggil tool. Untuk pertanyaan ini kamu WAJIB memanggil tool yang sesuai sekarang. Balas HANYA dengan blok ```tool {\\"name\\":\\"...\\",\\"arguments\\":{...}}```. Jangan jawab teks apapun."
+                extraNudge = "Kamu belum memanggil tool. Untuk pertanyaan ini kamu WAJIB memanggil tool yang sesuai sekarang (misal github_whoami). Balas HANYA dengan blok ```tool {...}```. Jangan jawab teks."
                 rawBuilder.setLength(0)
                 callbacks.onAssistantReset(assistantId)
                 response = null
