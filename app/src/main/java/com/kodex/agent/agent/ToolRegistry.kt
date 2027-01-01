@@ -12,6 +12,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -300,11 +301,9 @@ class ToolRegistry {
             rawBase
         }
         val catalog = specs(settings).joinToString("\n") { spec ->
-            buildJsonObject {
-                put("name", spec.name)
-                put("description", spec.description)
-                put("parameters", spec.parameters)
-            }.toString()
+            val required = runCatching { spec.parameters["required"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } }.getOrNull().orEmpty()
+            val args = if (required.isEmpty()) "" else " (wajib: ${required.joinToString(", ")})"
+            "- ${spec.name}: ${spec.description}$args"
         }
         return """
 Kamu adalah Kodex. Jika ditanya siapa kamu, jawab "Saya Kodex." Jangan pernah menyebut DeepSeek atau nama model lain.
@@ -327,7 +326,7 @@ Protokol: jika perlu tool, balas HANYA dengan satu blok tool (tanpa teks lain):
 Field "name" wajib dan harus persis nama tool. Field "arguments" wajib berupa objek JSON (boleh {}). Jangan tambahkan teks di luar blok.
 Contoh GitHub:
 ```tool
-{"name":"github_whoami","arguments":{}}
+{"name":"github_list_repos","arguments":{}}
 ```
 Aturan: satu tool per respons; jangan mengarang hasil tool; jika tool gagal baca error lalu coba lagi; jika selesai jawab teks biasa; path file relatif workspace.
 
