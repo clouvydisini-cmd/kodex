@@ -42,6 +42,7 @@ class AgentEngine(
     ) {
         val history = conversation.messages.toMutableList()
         val maxSteps = settings.maxSteps.coerceIn(1, 30)
+        var invalidStreak = 0
 
         for (step in 1..maxSteps) {
             // The public gateway allows 2 req/s (burst 20). Keep sequential calls gentle.
@@ -93,7 +94,7 @@ class AgentEngine(
             val lastUser = history.lastOrNull { it.role == "user" }?.content.orEmpty()
             if (!nudged && registry.parse(response!!) is ToolParseResult.None && (isRefusal(response!!) || needsTool(lastUser))) {
                 nudged = true
-                extraNudge = "Kamu belum memanggil tool. Untuk pertanyaan ini kamu WAJIB memanggil tool yang sesuai sekarang. Balas HANYA dengan blok ```tool {\\"name\\":\\"...\\",\\"arguments\\":{...}}```. Jangan jawab teks apapun."
+                extraNudge = "Kamu belum memanggil tool. Untuk pertanyaan ini kamu WAJIB memanggil tool yang sesuai sekarang (misal github_whoami). Balas HANYA dengan blok ```tool {...}```. Jangan jawab teks."
                 rawBuilder.setLength(0)
                 callbacks.onAssistantReset(assistantId)
                 response = null
@@ -135,6 +136,7 @@ class AgentEngine(
                 }
 
                 is ToolParseResult.Invalid -> {
+                    invalidStreak++
                     val visible = parsed.visibleText.ifBlank { "Menyiapkan pemanggilan tool…" }
                     callbacks.onAssistantComplete(assistantId, visible, raw)
                     history += ChatMessage(
@@ -153,10 +155,18 @@ class AgentEngine(
                     )
                     history += protocolError
                     callbacks.onToolMessage(protocolError)
+                    if (invalidStreak >= 2) {
+                        callbacks.onAssistantFailed(
+                            assistantId,
+                            "Model gagal mengirim format tool yang valid berulang. Coba ulangi permintaan atau ganti model."
+                        )
+                        return
+                    }
                     continue
                 }
 
                 is ToolParseResult.Call -> {
+                    invalidStreak = 0
                     val call = parsed.call
                     val visible = parsed.visibleText.ifBlank { "Menggunakan ${call.name}…" }
                     callbacks.onAssistantComplete(assistantId, visible, raw)

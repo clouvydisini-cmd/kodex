@@ -315,10 +315,11 @@ Kamu PUNYA akses ke GitHub, VPS, shell, file, dan HTTP lewat tool. Jangan tolak 
 Untuk pertanyaan tentang GitHub, SELALU panggil github_whoami atau tool GitHub lain dulu, lalu laporkan hasilnya.
 Jangan tampilkan token penuh di jawaban.
 
-Protokol: balas HANYA dengan blok tool jika perlu memanggil tool:
+Protokol: jika perlu tool, balas HANYA dengan satu blok tool (tanpa teks lain):
 ```tool
-{"name":"nama_tool","arguments":{}}
+{"name":"github_whoami","arguments":{}}
 ```
+Field "name" wajib dan harus persis nama tool. Field "arguments" wajib berupa objek JSON (boleh {}). Jangan tambahkan teks di luar blok.
 Contoh GitHub:
 ```tool
 {"name":"github_whoami","arguments":{}}
@@ -346,13 +347,24 @@ $catalog
         }
         val obj = runCatching { KodexJson.parseToJsonElement(jsonText).jsonObject }.getOrNull()
             ?: return ToolParseResult.Invalid("Blok tool bukan objek JSON yang valid.", visible)
-        val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val name = extractToolName(obj)
         if (name.isBlank()) {
             return ToolParseResult.Invalid("Tool call tidak valid: field 'name' kosong.", visible)
         }
-        val argumentsElement = obj["arguments"] ?: obj["args"] ?: obj["parameters"]
+        val aliasKeysSet = setOf("name", "tool", "function", "action", "tool_name", "function_name", "command", "toolName")
+        val argumentsElement = obj["arguments"] ?: obj["args"] ?: obj["parameters"] ?: obj["params"] ?: obj["input"] ?: obj["inputs"]
         val arguments: JsonObject = when (argumentsElement) {
-            null -> buildJsonObject { }
+            null -> {
+                // Support flat form: {"name":"tool","repo":"..."}.
+                val flat = buildJsonObject {
+                    obj.forEach { (k, v) ->
+                        if (k !in aliasKeysSet && k !in setOf("arguments", "args", "parameters", "params", "input", "inputs")) {
+                            put(k, v)
+                        }
+                    }
+                }
+                flat
+            }
             is JsonObject -> argumentsElement
             is JsonPrimitive -> {
                 val text = argumentsElement.contentOrNull.orEmpty()
@@ -363,6 +375,33 @@ $catalog
             else -> return ToolParseResult.Invalid("Field 'arguments' harus berupa objek JSON.", visible)
         }
         return ToolParseResult.Call(ToolCall(name, arguments), visible)
+    }
+
+    private fun extractToolName(obj: JsonObject): String {
+        val aliasKeys = listOf("name", "tool", "function", "action", "tool_name", "function_name", "command", "toolName")
+        for (key in aliasKeys) {
+            val value = obj[key]?.jsonPrimitive?.contentOrNull?.trim()
+            if (!value.isNullOrBlank()) return value
+        }
+        // Some weak models nest the tool name, e.g. {"tool":{"name":"..."}}.
+        for ((_, value) in obj) {
+            if (value is JsonObject) {
+                val nested = extractToolName(value)
+                if (nested.isNotBlank()) return nested
+            }
+        }
+        // If the object has a single key that is itself a known tool name and its value is an object/args.
+        if (obj.size == 1) {
+            val onlyKey = obj.keys.first()
+            val onlyValue = obj[onlyKey]
+            if (onlyValue is JsonObject || onlyValue is JsonPrimitive) {
+                // Heuristic: tool names use snake_case with underscores; accept only if it looks like a tool name.
+                if (onlyKey.contains('_') && onlyKey.matches(Regex("^[a-z][a-z0-9_]*$"))) {
+                    return onlyKey
+                }
+            }
+        }
+        return ""
     }
 
     private fun findJsonObjectWithKey(raw: String, key: String): String? {
