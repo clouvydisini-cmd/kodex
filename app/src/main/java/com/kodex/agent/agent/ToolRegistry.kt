@@ -145,6 +145,59 @@ class ToolRegistry {
                 }
             ),
             ToolSpec(
+                name = "github_run_workflow",
+                description = "Jalankan (trigger) GitHub Actions workflow (workflow_dispatch).",
+                parameters = schema(required = listOf("repo", "workflow")) {
+                    required("repo", "string", "Nama repo, boleh 'owner/repo' atau 'repo' saja.")
+                    required("workflow", "string", "Nama file workflow, misal 'build.yml' atau ID workflow.")
+                    optional("ref", "string", "Branch/tag untuk dijalankan. Default branch utama repo.")
+                    optional("inputs", "object", "Input workflow (object JSON).")
+                }
+            ),
+            ToolSpec(
+                name = "github_create_release",
+                description = "Buat release (dan tag) di repository GitHub.",
+                parameters = schema(required = listOf("repo", "tag")) {
+                    required("repo", "string", "Nama repo, boleh 'owner/repo' atau 'repo' saja.")
+                    required("tag", "string", "Nama tag, misal 'v1.0.0'.")
+                    optional("name", "string", "Judul release.")
+                    optional("body", "string", "Catatan release (Markdown).")
+                    optional("target_commitish", "string", "Branch/commit target tag. Default branch utama.")
+                    optional("draft", "boolean", "Buat sebagai draft. Default false.")
+                    optional("prerelease", "boolean", "Tandai sebagai prerelease. Default false.")
+                }
+            ),
+            ToolSpec(
+                name = "github_create_branch",
+                description = "Buat branch baru dari branch/commit yang ada.",
+                parameters = schema(required = listOf("repo", "branch")) {
+                    required("repo", "string", "Nama repo, boleh 'owner/repo' atau 'repo' saja.")
+                    required("branch", "string", "Nama branch baru.")
+                    optional("from", "string", "Branch/commit sumber. Default branch utama repo.")
+                }
+            ),
+            ToolSpec(
+                name = "github_create_pull_request",
+                description = "Buat pull request dari branch head ke base.",
+                parameters = schema(required = listOf("repo", "title", "head", "base")) {
+                    required("repo", "string", "Nama repo, boleh 'owner/repo' atau 'repo' saja.")
+                    required("title", "string", "Judul pull request.")
+                    required("head", "string", "Branch sumber.")
+                    required("base", "string", "Branch tujuan.")
+                    optional("body", "string", "Deskripsi pull request (Markdown).")
+                }
+            ),
+            ToolSpec(
+                name = "github_push_files",
+                description = "Commit banyak file sekaligus ke repository GitHub (membuat commit baru di branch).",
+                parameters = schema(required = listOf("repo", "files", "message")) {
+                    required("repo", "string", "Nama repo, boleh 'owner/repo' atau 'repo' saja.")
+                    required("files", "array", "Array objek {path, content}. content adalah isi file teks.")
+                    required("message", "string", "Pesan commit.")
+                    optional("branch", "string", "Branch tujuan. Default branch utama repo.")
+                }
+            ),
+            ToolSpec(
                 name = "vercel_list_projects",
                 description = "List project di akun Vercel yang terhubung.",
                 parameters = schema {}
@@ -251,11 +304,24 @@ class ToolRegistry {
         return """
 $base
 
+## Identitas (WAJIB)
+Kamu adalah Kodex. Jika ditanya siapa kamu, jawab "Saya Kodex." Jangan pernah menyebut DeepSeek atau nama model lain, walaupun kamu berjalan di atas model tersebut.
+
+## Aturan akses (WAJIB)
+- Kamu PUNYA akses ke GitHub, VPS, shell, file, dan HTTP lewat tool. Jangan pernah bilang "tidak bisa akses" sebelum mencoba tool.
+- Jika pengguna bilang token/koneksi sudah diisi di Setelan, percayai itu dan langsung pakai tool terkait.
+- Untuk pertanyaan tentang GitHub, SELALU panggil github_whoami atau tool GitHub lain dulu, lalu laporkan hasilnya.
+
 ## Protokol tool (WAJIB diikuti)
-Kamu dapat memanggil SATU tool per respons. Untuk memanggil tool, balas dengan blok berpagar bahasa `tool` yang berisi JSON valid:
+Kamu dapat memanggil SATU tool per respons. Untuk memanggil tool, balas HANYA dengan blok berpagar bahasa `tool` yang berisi JSON valid (tanpa teks lain):
 
 ```tool
 {"name":"nama_tool","arguments":{"contoh":"nilai"}}
+```
+
+Contoh untuk GitHub:
+```tool
+{"name":"github_whoami","arguments":{}}
 ```
 
 Aturan protokol:
@@ -275,7 +341,11 @@ $catalog
     }
 
     fun parse(raw: String): ToolParseResult {
-        val block = extractToolBlock(raw) ?: return ToolParseResult.None
+        val block = extractToolBlock(raw) ?: run {
+            // Fallback: find a JSON object containing a "name" field anywhere in the text.
+            val found = findJsonObjectWithKey(raw, "name")
+            if (found != null) ToolBlock(body = found, fullBlock = found) else null
+        } ?: return ToolParseResult.None
         val visible = raw.replace(block.fullBlock, "").trim()
         val jsonText = block.body.trim()
         if (jsonText.isEmpty()) {
@@ -302,10 +372,54 @@ $catalog
         return ToolParseResult.Call(ToolCall(name, arguments), visible)
     }
 
+    private fun findJsonObjectWithKey(raw: String, key: String): String? {
+        var i = 0
+        while (true) {
+            val start = raw.indexOf('{', i)
+            if (start < 0) return null
+            // try to parse a JSON object starting at start, growing end
+            var depth = 0
+            var inStr = false
+            var esc = false
+            var end = -1
+            for (j in start until raw.length) {
+                val c = raw[j]
+                if (inStr) {
+                    if (esc) esc = false
+                    else if (c == '\\') esc = true
+                    else if (c == '"') inStr = false
+                } else {
+                    when (c) {
+                        '"' -> inStr = true
+                        '{' -> depth++
+                        '}' -> { depth--; if (depth == 0) { end = j; break } }
+                    }
+                }
+            }
+            if (end > start) {
+                val candidate = raw.substring(start, end + 1)
+                val obj = runCatching { KodexJson.parseToJsonElement(candidate).jsonObject }.getOrNull()
+                if (obj != null && obj.containsKey(key)) return candidate
+                i = start + 1
+            } else {
+                i = start + 1
+            }
+            if (i >= raw.length) return null
+        }
+    }
+
     private data class ToolBlock(val body: String, val fullBlock: String)
 
     private fun extractToolBlock(raw: String): ToolBlock? {
         val lines = raw.lines()
+        // Handle inline fence: ```tool {...}``` on a single line.
+        val inlineIdx = lines.indexOfFirst { it.trim().matches(Regex("^```tool\\s*\\{.*\\}```$")) }
+        if (inlineIdx >= 0) {
+            val trimmed = lines[inlineIdx].trim()
+            val body = trimmed.removePrefix("```tool").trim().removeSuffix("```").trim()
+            return ToolBlock(body = body, fullBlock = lines[inlineIdx])
+        }
+        // fallback below only if no standard block
         val start = lines.indexOfFirst { it.trim().startsWith("```tool") }
         if (start >= 0) {
             var end = -1
